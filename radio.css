@@ -67,7 +67,7 @@ body.on-radio .rd-title { color: #fff; text-shadow: none; }
 /* Tuning: nothing is shown until the player is actually playing the right song. */
 .rd-tuning { display: none; font-size: 0.8rem; letter-spacing: 0.3em; text-transform: uppercase; opacity: 0.5; animation: rd-pulse 1.6s ease-in-out infinite; }
 body.tuning .rd-tuning { display: block; }
-body.tuning .rd-frame, body.tuning .rd-title, body.tuning .rd-progress { visibility: hidden; }
+body.tuning .rd-frame, body.tuning .rd-title, body.tuning .rd-progress { display: none; }
 @keyframes rd-pulse { 0%, 100% { opacity: 0.25; } 50% { opacity: 0.6; } }
 
 /* Only the cover and the title are always on screen. The dock (controls, progress, status) and the
