@@ -64,6 +64,12 @@ body.on-radio .rd-frame {
 }
 body.on-radio .rd-title { color: #fff; text-shadow: none; }
 
+/* Tuning: nothing is shown until the player is actually playing the right song. */
+.rd-tuning { display: none; font-size: 0.8rem; letter-spacing: 0.3em; text-transform: uppercase; opacity: 0.5; animation: rd-pulse 1.6s ease-in-out infinite; }
+body.tuning .rd-tuning { display: block; }
+body.tuning .rd-frame, body.tuning .rd-title, body.tuning .rd-progress { visibility: hidden; }
+@keyframes rd-pulse { 0%, 100% { opacity: 0.25; } 50% { opacity: 0.6; } }
+
 /* Only the cover and the title are always on screen. The dock (controls, progress, status) and the
    corner labels appear when the mouse moves or the screen is tapped, then fade again. */
 .rd-dock {
@@ -110,22 +116,18 @@ body.embed-mode .rd-art { width: min(40vmin, 18rem); }
 .rd-switch { appearance: none; background: none; border: 0; color: #fff; font: inherit; font-size: 0.8rem; letter-spacing: 0.1em; opacity: 0.45; cursor: pointer; border-bottom: 1px solid transparent; }
 .rd-switch:hover { opacity: 0.9; border-bottom-color: rgba(255,255,255,0.4); }
 
-/* the chooser: one half per service */
+/* the chooser: one half per service, plain black with white marks */
 .rd-choose { position: fixed; inset: 0; z-index: 20; display: grid; grid-template-columns: 1fr 1fr; background: #000; }
 .rd-half {
-  appearance: none; border: 0; cursor: pointer; color: #fff; font: inherit; position: relative; overflow: hidden;
-  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 0.6rem; padding: 2rem;
-  background: #000; transition: background 0.5s ease;
+  appearance: none; border: 0; cursor: pointer; color: #fff; font: inherit; position: relative;
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 1.1rem; padding: 2rem;
+  background: #000; transition: background 0.4s ease;
 }
-.rd-half::before { content: ""; position: absolute; inset: 0; opacity: 0.35; transition: opacity 0.5s ease, transform 0.8s ease; transform: scale(1); }
-.rd-half-apple::before { background: radial-gradient(ellipse at 50% 60%, #fc3c5a 0%, #b5002c 40%, #000 80%); }
-.rd-half-spotify::before { background: radial-gradient(ellipse at 50% 60%, #1ed760 0%, #0f6f33 40%, #000 80%); }
-.rd-half:hover::before, .rd-half:focus-visible::before { opacity: 0.85; transform: scale(1.08); }
-.rd-half:focus-visible { outline: none; }
-.rd-half > * { position: relative; }
-.rd-half-icon svg { width: clamp(64px, 10vw, 96px); height: auto; transition: transform 0.5s cubic-bezier(.2,.8,.2,1); }
-.rd-half:hover .rd-half-icon svg { transform: translateY(-6px) scale(1.06); }
-.rd-half-name { font-size: clamp(1.6rem, 3.5vw, 2.4rem); font-weight: 300; letter-spacing: 0.08em; margin-top: 0.5rem; }
+.rd-half-spotify { border-left: 1px solid rgba(255,255,255,0.08); }
+.rd-half:hover, .rd-half:focus-visible { background: #0a0a0a; outline: none; }
+.rd-half-icon svg { width: clamp(56px, 8vw, 80px); height: auto; display: block; transition: transform 0.5s cubic-bezier(.2,.8,.2,1); }
+.rd-half:hover .rd-half-icon svg { transform: translateY(-4px) scale(1.05); }
+.rd-half-name { font-size: clamp(1.3rem, 2.6vw, 1.8rem); font-weight: 300; letter-spacing: 0.1em; }
 .rd-choose-hint {
   position: absolute; left: 50%; bottom: 10vh; transform: translateX(-50%); z-index: 2; pointer-events: none;
   padding: 0.55rem 1rem; border-radius: 999px; background: rgba(0,0,0,0.55); border: 1px solid rgba(255,255,255,0.12);
@@ -144,6 +146,7 @@ body.embed-mode .rd-art { width: min(40vmin, 18rem); }
 @media (prefers-reduced-motion: reduce) { .rd-onair.live .dot { animation: none; } }
 @media (max-width: 640px) {
   .rd-choose { grid-template-columns: 1fr; grid-template-rows: 1fr 1fr; }
+  .rd-half-spotify { border-left: 0; border-top: 1px solid rgba(255,255,255,0.08); }
   .rd-choose-hint { bottom: 7vh; font-size: 0.72rem; }
 }
 @media (max-width: 480px) {
