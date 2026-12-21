@@ -7,7 +7,7 @@
 (function () {
   'use strict';
 
-  var PREVIEW_MS = 30000, POLL_MS = 60000, DRIFT_MS = 4000, SP_WINDOW = 50;
+  var PREVIEW_MS = 30000, POLL_MS = 60000, DRIFT_MS = 4000, SP_WINDOW = 50, AP_FIRST = 3, AP_CHUNK = 20, AP_LOW = 6;
   var SP_SCOPES = 'streaming user-read-email user-read-private user-modify-playback-state user-read-playback-state';
 
   var S = {
@@ -18,6 +18,7 @@
     music: null, audio: null,
     embed: null, embedUpdate: null, embedAt: 0, embedArmed: false,
     sp: { player: null, deviceId: null, state: null, stateAt: 0, windowStart: -1, windowEnd: -1 },
+    ap: { order: [], queue: [], cursor: 0, appending: false },   // Apple: station order to play and what is queued so far
     shift: 0,              // ms this listener runs ahead of the station clock (after skipping unplayable songs)
     skips: 0,
     timers: {}
@@ -125,6 +126,12 @@
     clearTimeout(S.timers.hide);
     S.timers.hide = setTimeout(function () { document.body.classList.remove('show-controls'); }, 3500);
   }
+  // While a player is connecting, show a quiet "Tuning in" instead of guessing at the cover.
+  function setTuning(on) {
+    document.body.classList.toggle('tuning', !!on);
+    clearTimeout(S.timers.tuningSlow);
+    if (on) S.timers.tuningSlow = setTimeout(function () { if (document.body.classList.contains('tuning')) say('Still connecting\u2026'); }, 20000);
+  }
   function setTransport(playing) {
     S.playing = playing;
     els.onair.classList.toggle('live', playing);
@@ -173,16 +180,23 @@
           var item = S.music.nowPlayingItem;
           log('item -> ' + (item ? (item.attributes && item.attributes.name) + ' [' + S.music.nowPlayingItemIndex + ']' : 'none'));
           if (!item || !S.data || S.source !== 'apple') return;
-          var i = S.data.tracks.findIndex(function (t) { return t.id === String(item.id); });
-          // While a fresh load settles the player can briefly report the queue's first item; don't flash it.
-          if (Date.now() - lastTuneAt < 4000 && i !== tunedIdx) { log('ignoring transient item [' + i + '] during load'); return; }
+          appleAppendMore();
+          if (document.body.classList.contains('tuning')) return;       // the reveal happens when it is actually playing
+          var i = appleStationIndex();
           if (i !== -1 && i !== S.idx) showTrack(i);
         });
         S.music.addEventListener('playbackStateDidChange', function () {
           var st = S.music.playbackState, P = MusicKit.PlaybackStates;
           log('state ' + stateName(st) + ' t=' + Math.round(S.music.currentPlaybackTime));
-          if (S.playing && S.source === 'apple' && (st === P.ended || st === P.completed) && Date.now() - lastTuneAt > 10000) {
-            // Repeat-all normally carries on by itself; only step in if it really stopped.
+          if (S.source !== 'apple') return;
+          if (st === P.playing && document.body.classList.contains('tuning')) {
+            var i = appleStationIndex();
+            if (i !== -1) showTrack(i);
+            setTuning(false);
+            appleAppendMore();
+          }
+          if (S.playing && (st === P.ended || st === P.completed) && Date.now() - lastTuneAt > 10000) {
+            // The queue ran dry (appends did not keep up): rejoin live.
             setTimeout(function () { var now = S.music.playbackState; if (S.playing && S.source === 'apple' && (now === P.ended || now === P.completed || now === P.stopped)) { log('queue ended; re-tuning'); appleTune(); } }, 1500);
           }
         });
@@ -192,31 +206,42 @@
     });
   }
   var appleSeq = 0, lastTuneAt = 0, lastErrorAt = 0, retriedSame = false, indexFixes = 0, tunedIdx = -1;
+  // Station index of what the player is on now, via the queue we built (falls back to matching the song id).
+  function appleStationIndex() {
+    var k = S.music.nowPlayingItemIndex, q = S.ap.queue;
+    if (typeof k === 'number' && k >= 0 && k < q.length) return q[k];
+    var item = S.music.nowPlayingItem; if (!item) return -1;
+    return S.data.tracks.findIndex(function (t) { return t.id === String(item.id); });
+  }
   function appleTune() {
     S.timeline = 'full';
     var s = live('full'); if (!s) return Promise.resolve();
     var bad = badSet(), guard = 0;
     while (bad.has(S.data.tracks[s.idx].id) && guard++ < S.data.tracks.length) s = skipCurrent('full', false);
-    var music = S.music, seq = ++appleSeq;
-    showTrack(s.idx);
+    var music = S.music, seq = ++appleSeq, n = S.data.tracks.length;
+    setTuning(true);
     clearTimeout(S.timers.slot);
     if (S.audio) S.audio.pause();
     lastTuneAt = Date.now(); indexFixes = 0; tunedIdx = s.idx;
-    log('tune -> ' + S.data.tracks[s.idx].song + ' [' + s.idx + '] @' + Math.round(s.offset / 1000) + 's');
-    music.repeatMode = MusicKit.PlayerRepeatMode.all;
+    // Play the station in order from the live song, skipping songs this browser knows Apple refuses.
+    var order = [];
+    for (var k = 0; k < n; k++) { var i = (s.idx + k) % n; if (!bad.has(S.data.tracks[i].id)) order.push(i); }
+    var canAppend = typeof music.playLater === 'function';
+    var first = canAppend ? order.slice(0, AP_FIRST) : order;
+    S.ap.order = order; S.ap.queue = first.slice(); S.ap.cursor = first.length; S.ap.appending = false;
+    log('tune -> ' + S.data.tracks[s.idx].song + ' [' + s.idx + '] @' + Math.round(s.offset / 1000) + 's, queueing ' + first.length + (canAppend ? ' then appending' : ''));
+    music.repeatMode = canAppend ? MusicKit.PlayerRepeatMode.none : MusicKit.PlayerRepeatMode.all;
     music.volume = parseFloat(els.volume.value);
-    return music.setQueue({ songs: S.data.tracks.map(function (t) { return t.id; }), startPosition: s.idx, startTime: s.offset / 1000, startPlaying: true })
+    return music.setQueue({ songs: first.map(function (i) { return S.data.tracks[i].id; }), startPosition: 0, startTime: s.offset / 1000, startPlaying: true })
       .then(function () {
         if (seq !== appleSeq) return;
-        // Some builds start at the top of the queue regardless; move to the right song if so.
-        if (music.nowPlayingItemIndex !== s.idx && music.nowPlayingItemIndex !== undefined && typeof music.changeToMediaAtIndex === 'function') {
-          log('queue started at [' + music.nowPlayingItemIndex + '], moving to [' + s.idx + ']');
-          return music.changeToMediaAtIndex(s.idx).then(function () { if (seq === appleSeq) return music.seekToTime(live('full').offset / 1000); });
+        if (music.nowPlayingItemIndex !== 0 && music.nowPlayingItemIndex !== undefined && typeof music.changeToMediaAtIndex === 'function') {
+          log('queue started at [' + music.nowPlayingItemIndex + '], moving to [0]');
+          return music.changeToMediaAtIndex(0).then(function () { if (seq === appleSeq) return music.seekToTime(live('full').offset / 1000); });
         }
       })
       .then(function () {
         if (seq !== appleSeq) return;
-        // startPlaying should have begun playback; if nothing happened after a moment, press play once.
         setTimeout(function () {
           if (seq !== appleSeq || !S.playing) return;
           var P = MusicKit.PlaybackStates, st = music.playbackState;
@@ -230,6 +255,20 @@
         if (e && /abort/i.test(e.name || e.message || '')) return;
         appleUnplayable(e);
       });
+  }
+  // Keep the player's queue topped up a chunk at a time, so the start is fast and the join is gapless.
+  function appleAppendMore() {
+    var music = S.music, ap = S.ap;
+    if (!music || S.source !== 'apple' || ap.appending || typeof music.playLater !== 'function') return;
+    if (ap.cursor >= ap.order.length) return;
+    var remaining = ap.queue.length - (music.nowPlayingItemIndex || 0);
+    if (remaining > AP_LOW) return;
+    var next = ap.order.slice(ap.cursor, ap.cursor + AP_CHUNK), seq = appleSeq;
+    ap.appending = true;
+    music.playLater({ songs: next.map(function (i) { return S.data.tracks[i].id; }) })
+      .then(function () { if (seq !== appleSeq) return; ap.queue = ap.queue.concat(next); ap.cursor += next.length; log('appended ' + next.length + ' (queue ' + ap.queue.length + '/' + ap.order.length + ')'); })
+      .catch(function (e) { log('append failed: ' + (e && e.message)); })
+      .then(function () { ap.appending = false; });
   }
   // Apple won't play the current song here: licensing errors slide straight to the next song;
   // anything else (a network hiccup) gets one retry of the same song first.
@@ -252,12 +291,13 @@
     if (music.playbackState !== P.playing) return;                        // never touch a loading player
     if (!initial && Date.now() - lastTuneAt < 15000) return;               // let a fresh tune settle
     var want = live('full'); if (!want) return;
-    var idx = music.nowPlayingItemIndex, t = music.currentPlaybackTime * 1000;
-    if (idx !== want.idx) {
-      if (indexFixes >= 2) { log('index still off (' + idx + ' vs ' + want.idx + '); leaving the player alone'); return; }
+    var cur = appleStationIndex(), t = music.currentPlaybackTime * 1000;
+    if (cur !== want.idx) {
+      if (Math.abs(cur - want.idx) <= 1) return;                           // a song boundary in progress
+      if (indexFixes >= 2) { log('position still off (' + cur + ' vs ' + want.idx + '); leaving the player alone'); return; }
       indexFixes++;
-      log('index drift ' + idx + ' -> ' + want.idx);
-      music.changeToMediaAtIndex(want.idx).then(function () { return music.seekToTime(live('full').offset / 1000); }).catch(function (e) { log('index fix failed: ' + (e && e.message)); });
+      log('position drift [' + cur + '] -> [' + want.idx + ']; re-tuning');
+      appleTune();
       return;
     }
     if (Math.abs(t - want.offset) > 8000) { log('time drift ' + Math.round(t / 1000) + 's -> ' + Math.round(want.offset / 1000) + 's'); music.seekToTime(want.offset / 1000); }
@@ -481,7 +521,7 @@
         say(m === 'premium' ? 'Full songs need Spotify Premium \u2014 using Spotify\u2019s player instead.' : 'Using Spotify\u2019s player instead.');
         return start('embed');
       }
-      S.source = 'preview'; els.source.textContent = sourceLabel();
+      S.source = 'preview'; els.source.textContent = sourceLabel(); setTuning(false);
       els.embed.hidden = true; document.body.classList.remove('embed-mode');
       var why = (e && /station/.test(e.message || '')) ? e.message.replace(/\.$/, '') : (source === 'apple' ? 'Apple Music couldn\u2019t play here' : 'Spotify\u2019s player couldn\u2019t load');
       say(why + ', so you\u2019re hearing previews.');
@@ -489,7 +529,7 @@
     });
   }
   function pause() {
-    setTransport(false);
+    setTransport(false); setTuning(false);
     clearTimeout(S.timers.slot);
     if (S.source === 'apple' && S.music) S.music.pause();
     if (S.source === 'spotify' && S.sp.player) S.sp.player.pause();
@@ -505,7 +545,7 @@
     else { say('30-second previews'); previewTune(); }
   }
   function stopAll() {
-    S.playing = false; clearTimeout(S.timers.slot);
+    S.playing = false; clearTimeout(S.timers.slot); setTuning(false);
     if (S.music) { try { S.music.stop(); } catch (e) {} }
     if (S.embed) { try { S.embed.pause(); } catch (e) {} }
     spotifyStop();
